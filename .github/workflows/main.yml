@@ -1,0 +1,88 @@
+
+name: Build AML OS ISO
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare Debian Live
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            live-build \
+            debootstrap \
+            squashfs-tools \
+            xorriso \
+            isolinux \
+            syslinux-common \
+            grub-pc-bin \
+            grub-efi-amd64-bin
+
+      - name: Configure AML OS
+        run: |
+          mkdir -p config/package-lists
+          mkdir -p config/bootloaders/isolinux
+
+          cat > config/package-lists/aml.list.chroot <<'EOF'
+          live-boot
+          live-config
+          systemd-sysv
+          xfce4
+          xfce4-goodies
+          lightdm
+          network-manager
+          firefox-esr
+          sudo
+          nano
+          vim
+          curl
+          wget
+          git
+          bash-completion
+          fonts-dejavu
+          isolinux
+          syslinux-common
+          EOF
+
+          sudo lb config \
+            --mode debian \
+            --distribution bookworm \
+            --architectures amd64 \
+            --binary-images iso-hybrid \
+            --archive-areas "main contrib non-free non-free-firmware" \
+            --bootappend-live "boot=live components username=aml hostname=aml-os" \
+            --debian-installer false
+
+      - name: Build AML OS
+        run: |
+          sudo lb build
+
+      - name: Rename ISO
+        run: |
+          ISO=$(find . -maxdepth 1 -type f -name "*.iso" | head -n 1)
+          if [ -z "$ISO" ]; then
+            echo "ISO file was not created"
+            exit 1
+          fi
+          mv "$ISO" AML-OS-AMD64.iso
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: AML-OS-AMD64
+          path: AML-OS-AMD64.iso
+          if-no-files-found: error
