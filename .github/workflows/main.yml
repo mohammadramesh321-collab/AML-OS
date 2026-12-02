@@ -29,8 +29,7 @@ jobs:
             wget \
             rsync \
             gpg \
-            desktop-file-utils \
-            libarchive-tools
+            desktop-file-utils
 
       - name: Download Xubuntu base ISO
         run: |
@@ -51,16 +50,12 @@ jobs:
         run: |
           mkdir -p work/iso
 
-          sudo bsdtar -xpf \
-            work/xubuntu-24.04.5-desktop-amd64.iso \
-            -C work/iso
+          sudo xorriso \
+            -osirrox on \
+            -indev work/xubuntu-24.04.5-desktop-amd64.iso \
+            -extract / work/iso
 
-          if [ ! -s work/iso/casper/filesystem.squashfs ]; then
-            echo "ERROR: Ubuntu filesystem not found"
-            exit 1
-          fi
-
-          echo "Ubuntu ISO extracted successfully"
+          test -f work/iso/casper/filesystem.squashfs
 
       - name: Extract Ubuntu filesystem
         run: |
@@ -77,9 +72,9 @@ jobs:
 
           sudo wget -q \
             https://packages.mozilla.org/apt/repo-signing-key.gpg \
-            -O work/rootfs/etc/apt/keyrings/packages.mozilla.asc
+            -O work/rootfs/etc/apt/keyrings/packages.mozilla.org.asc
 
-          echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.asc] https://packages.mozilla.org/apt mozilla main" \
+          echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main" \
             | sudo tee work/rootfs/etc/apt/sources.list.d/mozilla.list
 
           echo 'Package: *' \
