@@ -17,65 +17,275 @@ jobs:
     timeout-minutes: 240
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Ubuntu image builder
+      - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            livecd-rootfs \
-            squashfs-tools \
             xorriso \
-            debootstrap \
-            git
+            squashfs-tools \
+            wget \
+            rsync \
+            gpg \
+            desktop-file-utils
 
-      - name: Clean previous build
+      - name: Download Xubuntu base ISO
         run: |
-          sudo /usr/share/livecd-rootfs/live-build/auto/clean
+          mkdir -p work
+          cd work
 
-      - name: Configure AML OS
+          URL="https://cdimage.ubuntu.com/xubuntu/releases/24.04.5/release"
+
+          wget --show-progress \
+            "$URL/xubuntu-24.04.5-desktop-amd64.iso"
+
+          wget "$URL/SHA256SUMS"
+
+          grep "xubuntu-24.04.5-desktop-amd64.iso$" \
+            SHA256SUMS | sha256sum -c -
+
+      - name: Extract ISO
         run: |
-          sudo env \
-            ARCH=amd64 \
-            PROJECT=xubuntu \
-            SUBPROJECT=live \
-            SUITE=noble \
-            /usr/share/livecd-rootfs/live-build/auto/config
+          mkdir -p work/iso
 
-      - name: Build Ubuntu XFCE image
+          sudo xorriso \
+            -osirrox on \
+            -indev work/xubuntu-24.04.5-desktop-amd64.iso \
+            -extract / work/iso
+
+          test -f work/iso/casper/filesystem.squashfs
+
+      - name: Extract Ubuntu filesystem
         run: |
-          sudo env \
-            ARCH=amd64 \
-            PROJECT=xubuntu \
-            SUBPROJECT=live \
-            SUITE=noble \
-            /usr/share/livecd-rootfs/live-build/auto/build
+          sudo unsquashfs \
+            -d work/rootfs \
+            work/iso/casper/filesystem.squashfs
 
-      - name: Find and rename ISO
+          sudo rm -f \
+            work/iso/casper/filesystem.squashfs
+
+      - name: Prepare Ubuntu repositories
         run: |
-          ISO=$(sudo find "$GITHUB_WORKSPACE" \
-            -type f -name "livecd.xubuntu.iso" \
-            -print -quit)
+          sudo mkdir -p work/rootfs/etc/apt/keyrings
 
-          if [ -z "$ISO" ]; then
-            ISO=$(sudo find "$GITHUB_WORKSPACE" \
-              -type f -name "*.iso" \
-              -print -quit)
-          fi
+          sudo wget -q \
+            https://packages.mozilla.org/apt/repo-signing-key.gpg \
+            -O work/rootfs/etc/apt/keyrings/packages.mozilla.org.asc
 
-          if [ -z "$ISO" ]; then
-            echo "ERROR: ISO file was not created"
-            exit 1
-          fi
+          echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main" \
+            | sudo tee work/rootfs/etc/apt/sources.list.d/mozilla.list
 
-          sudo cp "$ISO" \
-            "$GITHUB_WORKSPACE/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso"
+          echo 'Package: *' \
+            | sudo tee work/rootfs/etc/apt/preferences.d/mozilla
 
-      - name: Upload AML OS ISO
+          echo 'Pin: origin packages.mozilla.org' \
+            | sudo tee -a work/rootfs/etc/apt/preferences.d/mozilla
+
+          echo 'Pin-Priority: 1000' \
+            | sudo tee -a work/rootfs/etc/apt/preferences.d/mozilla
+
+      - name: Mount system directories
+        run: |
+          sudo mount --bind /dev work/rootfs/dev
+          sudo mount --bind /dev/pts work/rootfs/dev/pts
+          sudo mount -t proc proc work/rootfs/proc
+          sudo mount -t sysfs sys work/rootfs/sys
+          sudo mount --bind /run work/rootfs/run
+
+          sudo cp /etc/resolv.conf work/rootfs/etc/resolv.conf
+
+      - name: Install AML OS applications
+        run: |
+          sudo chroot work/rootfs /bin/bash -e <<'CHROOT'
+          export DEBIAN_FRONTEND=noninteractive
+
+          apt-get update
+
+          apt-get install -y \
+            firefox \
+            vlc \
+            libreoffice \
+            gimp \
+            thunar \
+            xfce4-terminal \
+            python3 \
+            python3-gi \
+            gir1.2-gtk-3.0 \
+            network-manager \
+            sudo \
+            curl \
+            wget \
+            nano \
+            fonts-dejavu
+
+          apt-get clean
+          rm -rf /var/lib/apt/lists/*
+          CHROOT
+
+      - name: Create AML Store
+        run: |
+          sudo mkdir -p work/rootfs/usr/local/bin
+
+          sudo tee work/rootfs/usr/local/bin/aml-store <<'PYTHON'
+          #!/usr/bin/python3
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk
+          import subprocess
+
+          class AMLStore(Gtk.Window):
+              def __init__(self):
+                  super().__init__(title="AML Store")
+                  self.set_default_size(420, 350)
+
+                  box = Gtk.Box(
+                      orientation=Gtk.Orientation.VERTICAL,
+                      spacing=12
+                  )
+                  box.set_border_width(20)
+                  self.add(box)
+
+                  title = Gtk.Label()
+                  title.set_markup(
+                      "<span size='xx-large' weight='bold'>AML Store</span>"
+                  )
+                  box.pack_start(title, False, False, 5)
+
+                  box.pack_start(
+                      Gtk.Label(label="Welcome to AML OS applications"),
+                      False, False, 5
+                  )
+
+                  apps = [
+                      ("Firefox", "firefox"),
+                      ("VLC", "vlc"),
+                      ("LibreOffice", "libreoffice"),
+                      ("GIMP", "gimp")
+                  ]
+
+                  for name, command in apps:
+                      button = Gtk.Button(label="Open " + name)
+                      button.connect(
+                          "clicked",
+                          self.open_app,
+                          command
+                      )
+                      box.pack_start(button, False, False, 2)
+
+                  box.pack_start(
+                      Gtk.Label(label="More applications coming soon"),
+                      False, False, 5
+                  )
+
+              def open_app(self, button, command):
+                  subprocess.Popen([command])
+
+          window = AMLStore()
+          window.connect("destroy", Gtk.main_quit)
+          window.show_all()
+          Gtk.main()
+          PYTHON
+
+          sudo chmod +x work/rootfs/usr/local/bin/aml-store
+
+      - name: Create AML Settings
+        run: |
+          sudo tee work/rootfs/usr/local/bin/aml-settings <<'SCRIPT'
+          #!/bin/bash
+          exec xfce4-settings-manager
+          SCRIPT
+
+          sudo chmod +x work/rootfs/usr/local/bin/aml-settings
+
+      - name: Create AML desktop shortcuts
+        run: |
+          sudo mkdir -p work/rootfs/usr/share/applications
+
+          sudo tee work/rootfs/usr/share/applications/aml-store.desktop <<'EOF'
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=AML Store
+          Comment=AML OS Application Center
+          Exec=aml-store
+          Icon=applications-internet
+          Terminal=false
+          Categories=System;
+          EOF
+
+          sudo tee work/rootfs/usr/share/applications/aml-settings.desktop <<'EOF'
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=AML Settings
+          Comment=AML OS Settings
+          Exec=aml-settings
+          Icon=preferences-system
+          Terminal=false
+          Categories=Settings;
+          EOF
+
+          sudo chmod 644 \
+            work/rootfs/usr/share/applications/aml-store.desktop \
+            work/rootfs/usr/share/applications/aml-settings.desktop
+
+      - name: Unmount system directories
+        if: always()
+        run: |
+          sudo umount -lf work/rootfs/run || true
+          sudo umount -lf work/rootfs/sys || true
+          sudo umount -lf work/rootfs/proc || true
+          sudo umount -lf work/rootfs/dev/pts || true
+          sudo umount -lf work/rootfs/dev || true
+
+      - name: Rebuild SquashFS
+        run: |
+          sudo mksquashfs \
+            work/rootfs \
+            work/iso/casper/filesystem.squashfs \
+            -comp xz \
+            -b 1M \
+            -noappend
+
+          sudo du -sx --block-size=1 work/rootfs \
+            | cut -f1 \
+            | sudo tee work/iso/casper/filesystem.size
+
+      - name: Update ISO checksums
+        run: |
+          cd work/iso
+
+          sudo rm -f md5sum.txt
+
+          sudo bash -c \
+            'find . -type f ! -name md5sum.txt -print0 | xargs -0 md5sum > md5sum.txt'
+
+      - name: Create bootable AML OS ISO
+        run: |
+          sudo xorriso \
+            -indev work/xubuntu-24.04.5-desktop-amd64.iso \
+            -outdev work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso \
+            -update_r work/iso / \
+            -boot_image any replay \
+            -commit
+
+      - name: Verify output
+        run: |
+          test -s work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso
+
+          xorriso -indev \
+            work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso \
+            -report_el_torito plain
+
+          ls -lh work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso
+
+      - name: Upload AML OS
         uses: actions/upload-artifact@v4
         with:
           name: AML-OS-UBUNTU-24.04-XFCE-AMD64
-          path: AML-OS-UBUNTU-24.04-XFCE-AMD64.iso
+          path: work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
