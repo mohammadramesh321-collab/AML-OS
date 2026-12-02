@@ -1,5 +1,5 @@
 
-name: Build AML OS - Ubuntu
+name: Build AML OS Ubuntu XFCE
 
 on:
   workflow_dispatch:
@@ -12,74 +12,70 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
+    name: Build AML OS AMD64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build tools
+      - name: Install Ubuntu image builder
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            live-build \
-            debootstrap \
+            livecd-rootfs \
             squashfs-tools \
             xorriso \
-            isolinux \
-            syslinux-common \
-            grub-pc-bin \
-            grub-efi-amd64-bin
+            debootstrap \
+            git
+
+      - name: Clean previous build
+        run: |
+          sudo /usr/share/livecd-rootfs/live-build/auto/clean
 
       - name: Configure AML OS
         run: |
-          mkdir -p config/package-lists
+          sudo env \
+            ARCH=amd64 \
+            PROJECT=xubuntu \
+            SUBPROJECT=live \
+            SUITE=noble \
+            /usr/share/livecd-rootfs/live-build/auto/config
 
-          cat > config/package-lists/aml.list.chroot <<'EOF'
-          live-boot
-          live-config
-          systemd-sysv
-          xfce4
-          xfce4-goodies
-          lightdm
-          network-manager
-          firefox
-          sudo
-          nano
-          vim
-          curl
-          wget
-          git
-          bash-completion
-          fonts-dejavu
-          EOF
-
-          sudo lb config \
-            --mode ubuntu \
-            --distribution noble \
-            --architectures amd64 \
-            --binary-images iso-hybrid \
-            --archive-areas "main universe restricted multiverse" \
-            --bootappend-live "boot=live components username=aml hostname=aml-os" \
-            --debian-installer false
-
-      - name: Build AML OS
+      - name: Build Ubuntu XFCE image
         run: |
-          sudo lb build
+          sudo env \
+            ARCH=amd64 \
+            PROJECT=xubuntu \
+            SUBPROJECT=live \
+            SUITE=noble \
+            /usr/share/livecd-rootfs/live-build/auto/build
 
-      - name: Rename ISO
+      - name: Find and rename ISO
         run: |
-          ISO=$(find . -maxdepth 1 -type f -name "*.iso" | head -n 1)
+          ISO=$(sudo find "$GITHUB_WORKSPACE" \
+            -type f -name "livecd.xubuntu.iso" \
+            -print -quit)
+
           if [ -z "$ISO" ]; then
-            echo "ISO was not created"
+            ISO=$(sudo find "$GITHUB_WORKSPACE" \
+              -type f -name "*.iso" \
+              -print -quit)
+          fi
+
+          if [ -z "$ISO" ]; then
+            echo "ERROR: ISO file was not created"
             exit 1
           fi
-          mv "$ISO" AML-OS-UBUNTU-AMD64.iso
 
-      - name: Upload ISO
+          sudo cp "$ISO" \
+            "$GITHUB_WORKSPACE/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso"
+
+      - name: Upload AML OS ISO
         uses: actions/upload-artifact@v4
         with:
-          name: AML-OS-UBUNTU-AMD64
-          path: AML-OS-UBUNTU-AMD64.iso
+          name: AML-OS-UBUNTU-24.04-XFCE-AMD64
+          path: AML-OS-UBUNTU-24.04-XFCE-AMD64.iso
           if-no-files-found: error
+          retention-days: 30
