@@ -30,29 +30,43 @@ jobs:
 
           sudo apt-get update
           sudo apt-get install -y \
+            aria2 \
             xorriso \
             squashfs-tools \
             wget \
-            rsync \
-            gpg \
-            desktop-file-utils
+            libarchive-tools \
+            rsync
 
           df -h
 
-      - name: Download Xubuntu base ISO
+      - name: Download Xubuntu ISO
         run: |
           mkdir -p work
           cd work
 
-          URL="https://cdimage.ubuntu.com/xubuntu/releases/24.04.5/release"
+          MIRROR="https://ftp.lysator.liu.se/ubuntu-dvd/xubuntu/releases/24.04.5/release"
 
-          wget --show-progress \
-            "$URL/xubuntu-24.04.5-desktop-amd64.iso"
+          FILE="xubuntu-24.04.5-desktop-amd64.iso"
 
-          wget "$URL/SHA256SUMS"
+          wget -q \
+            https://cdimage.ubuntu.com/xubuntu/releases/24.04.5/release/SHA256SUMS \
+            -O SHA256SUMS
 
-          grep "xubuntu-24.04.5-desktop-amd64.iso$" \
-            SHA256SUMS | sha256sum -c -
+          aria2c \
+            --continue=true \
+            --max-connection-per-server=8 \
+            --split=8 \
+            --min-split-size=10M \
+            --file-allocation=none \
+            --retry-wait=5 \
+            --max-tries=5 \
+            --connect-timeout=30 \
+            --timeout=60 \
+            --summary-interval=15 \
+            --out="$FILE" \
+            "$MIRROR/$FILE"
+
+          grep "$FILE$" SHA256SUMS | sha256sum -c -
 
       - name: Extract ISO
         run: |
@@ -66,7 +80,7 @@ jobs:
           test -s work/iso/casper/minimal.standard.squashfs
           test -s work/iso/casper/minimal.standard.live.squashfs
 
-          echo "All three Ubuntu layers found"
+          echo "All Ubuntu layers found"
 
       - name: Extract Ubuntu layers
         run: |
@@ -84,7 +98,7 @@ jobs:
             -d work/layers/live \
             work/iso/casper/minimal.standard.live.squashfs
 
-      - name: Mount Ubuntu OverlayFS
+      - name: Prepare overlay directories
         run: |
           mkdir -p \
             work/overlay/standard \
@@ -92,6 +106,8 @@ jobs:
             work/overlay/rootfs \
             work/overlay/live-work
 
+      - name: Mount Ubuntu OverlayFS
+        run: |
           sudo mount -t overlay overlay \
             -o "lowerdir=$GITHUB_WORKSPACE/work/layers/minimal,upperdir=$GITHUB_WORKSPACE/work/layers/standard,workdir=$GITHUB_WORKSPACE/work/overlay/standard-work" \
             "$GITHUB_WORKSPACE/work/overlay/standard"
@@ -102,45 +118,16 @@ jobs:
 
       - name: Mount system directories
         run: |
-          sudo mount --bind /dev work/overlay/rootfs/dev
-          sudo mount --bind /dev/pts work/overlay/rootfs/dev/pts
-          sudo mount -t proc proc work/overlay/rootfs/proc
-          sudo mount -t sysfs sys work/overlay/rootfs/sys
-          sudo mount --bind /run work/overlay/rootfs/run
+          ROOT="$GITHUB_WORKSPACE/work/overlay/rootfs"
 
-          sudo cp -a \
-            work/overlay/rootfs/etc/resolv.conf \
-            work/overlay/rootfs/etc/resolv.conf.aml-backup
+          sudo mount --bind /dev "$ROOT/dev"
+          sudo mount --bind /dev/pts "$ROOT/dev/pts"
+          sudo mount -t proc proc "$ROOT/proc"
+          sudo mount -t sysfs sys "$ROOT/sys"
+          sudo mount --bind /run "$ROOT/run"
 
-          sudo rm -f work/overlay/rootfs/etc/resolv.conf
-
-          sudo cp -L /etc/resolv.conf \
-            work/overlay/rootfs/etc/resolv.conf
-
-      - name: Prepare Firefox repository
-        run: |
-          sudo mkdir -p \
-            work/overlay/rootfs/etc/apt/keyrings
-
-          sudo wget -q \
-            https://packages.mozilla.org/apt/repo-signing-key.gpg \
-            -O work/overlay/rootfs/etc/apt/keyrings/packages.mozilla.asc
-
-          echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.asc] https://packages.mozilla.org/apt mozilla main" \
-            | sudo tee \
-            work/overlay/rootfs/etc/apt/sources.list.d/mozilla.list
-
-          echo 'Package: *' \
-            | sudo tee \
-            work/overlay/rootfs/etc/apt/preferences.d/mozilla
-
-          echo 'Pin: origin packages.mozilla.org' \
-            | sudo tee -a \
-            work/overlay/rootfs/etc/apt/preferences.d/mozilla
-
-          echo 'Pin-Priority: 1000' \
-            | sudo tee -a \
-            work/overlay/rootfs/etc/apt/preferences.d/mozilla
+          sudo rm -f "$ROOT/etc/resolv.conf"
+          sudo cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf"
 
       - name: Install AML OS applications
         run: |
@@ -150,7 +137,6 @@ jobs:
           apt-get update
 
           apt-get install -y \
-            firefox \
             vlc \
             libreoffice \
             gimp \
@@ -172,11 +158,11 @@ jobs:
 
       - name: Create AML Store
         run: |
-          sudo mkdir -p \
-            work/overlay/rootfs/usr/local/bin
+          ROOT="work/overlay/rootfs"
 
-          sudo tee \
-            work/overlay/rootfs/usr/local/bin/aml-store <<'PYTHON'
+          sudo mkdir -p "$ROOT/usr/local/bin"
+
+          sudo tee "$ROOT/usr/local/bin/aml-store" <<'PYTHON'
           #!/usr/bin/python3
           import gi
           gi.require_version("Gtk", "3.0")
@@ -207,10 +193,10 @@ jobs:
                   )
 
                   apps = [
-                      ("Firefox", "firefox"),
                       ("VLC", "vlc"),
                       ("LibreOffice", "libreoffice"),
-                      ("GIMP", "gimp")
+                      ("GIMP", "gimp"),
+                      ("Terminal", "xfce4-terminal")
                   ]
 
                   for name, command in apps:
@@ -220,12 +206,7 @@ jobs:
                           self.open_app,
                           command
                       )
-                      box.pack_start(button, False, False, 2)
-
-                  box.pack_start(
-                      Gtk.Label(label="More applications coming soon"),
-                      False, False, 5
-                  )
+                      box.pack_start(button, False, False, 3)
 
               def open_app(self, button, command):
                   subprocess.Popen([command])
@@ -236,8 +217,7 @@ jobs:
           Gtk.main()
           PYTHON
 
-          sudo chmod +x \
-            work/overlay/rootfs/usr/local/bin/aml-store
+          sudo chmod +x "$ROOT/usr/local/bin/aml-store"
 
       - name: Create AML Settings
         run: |
@@ -252,11 +232,11 @@ jobs:
 
       - name: Create AML desktop shortcuts
         run: |
-          sudo mkdir -p \
-            work/overlay/rootfs/usr/share/applications
+          ROOT="work/overlay/rootfs"
 
-          sudo tee \
-            work/overlay/rootfs/usr/share/applications/aml-store.desktop <<'EOF'
+          sudo mkdir -p "$ROOT/usr/share/applications"
+
+          sudo tee "$ROOT/usr/share/applications/aml-store.desktop" <<'EOF'
           [Desktop Entry]
           Version=1.0
           Type=Application
@@ -268,8 +248,7 @@ jobs:
           Categories=System;
           EOF
 
-          sudo tee \
-            work/overlay/rootfs/usr/share/applications/aml-settings.desktop <<'EOF'
+          sudo tee "$ROOT/usr/share/applications/aml-settings.desktop" <<'EOF'
           [Desktop Entry]
           Version=1.0
           Type=Application
@@ -282,8 +261,8 @@ jobs:
           EOF
 
           sudo chmod 644 \
-            work/overlay/rootfs/usr/share/applications/aml-store.desktop \
-            work/overlay/rootfs/usr/share/applications/aml-settings.desktop
+            "$ROOT/usr/share/applications/aml-store.desktop" \
+            "$ROOT/usr/share/applications/aml-settings.desktop"
 
       - name: Update filesystem metadata
         run: |
@@ -301,21 +280,19 @@ jobs:
       - name: Unmount system directories
         if: always()
         run: |
-          sudo umount -lf work/overlay/rootfs/run || true
-          sudo umount -lf work/overlay/rootfs/sys || true
-          sudo umount -lf work/overlay/rootfs/proc || true
-          sudo umount -lf work/overlay/rootfs/dev/pts || true
-          sudo umount -lf work/overlay/rootfs/dev || true
+          ROOT="$GITHUB_WORKSPACE/work/overlay/rootfs"
 
-          if [ -f work/overlay/rootfs/etc/resolv.conf.aml-backup ]; then
-            sudo rm -f work/overlay/rootfs/etc/resolv.conf
-            sudo mv \
-              work/overlay/rootfs/etc/resolv.conf.aml-backup \
-              work/overlay/rootfs/etc/resolv.conf
-          fi
+          sudo umount -lf "$ROOT/run" || true
+          sudo umount -lf "$ROOT/sys" || true
+          sudo umount -lf "$ROOT/proc" || true
+          sudo umount -lf "$ROOT/dev/pts" || true
+          sudo umount -lf "$ROOT/dev" || true
 
-          sudo umount -lf work/overlay/rootfs || true
-          sudo umount -lf work/overlay/standard || true
+          sudo umount -lf \
+            "$GITHUB_WORKSPACE/work/overlay/rootfs" || true
+
+          sudo umount -lf \
+            "$GITHUB_WORKSPACE/work/overlay/standard" || true
 
       - name: Rebuild Ubuntu live layer
         run: |
@@ -331,14 +308,7 @@ jobs:
 
       - name: Update ISO checksums
         run: |
-          cd work/iso/casper
-
-          sudo rm -f SHA256SUMS.gpg
-
-          sudo bash -c \
-            'sha256sum minimal.squashfs minimal.standard.squashfs minimal.standard.live.squashfs vmlinuz initrd > SHA256SUMS'
-
-          cd "$GITHUB_WORKSPACE/work/iso"
+          cd work/iso
 
           sudo bash -c \
             'find . -type f ! -name md5sum.txt -print0 | sort -z | xargs -0 md5sum > md5sum.txt'
