@@ -1,5 +1,5 @@
 
-name: Build AML OS Ubuntu XFCE
+name: Build AML OS Ubuntu XFCE Fast
 
 on:
   workflow_dispatch:
@@ -22,12 +22,6 @@ jobs:
 
       - name: Install build tools
         run: |
-          sudo rm -rf \
-            /usr/local/lib/android \
-            /usr/share/dotnet \
-            /opt/ghc \
-            /usr/local/share/powershell
-
           sudo apt-get update
           sudo apt-get install -y \
             aria2 \
@@ -44,13 +38,10 @@ jobs:
           mkdir -p work
           cd work
 
-          MIRROR="https://ftp.lysator.liu.se/ubuntu-dvd/xubuntu/releases/24.04.5/release"
-
           FILE="xubuntu-24.04.5-desktop-amd64.iso"
+          URL="https://cdimage.ubuntu.com/xubuntu/releases/24.04.5/release"
 
-          wget -q \
-            https://cdimage.ubuntu.com/xubuntu/releases/24.04.5/release/SHA256SUMS \
-            -O SHA256SUMS
+          wget -q "$URL/SHA256SUMS" -O SHA256SUMS
 
           aria2c \
             --continue=true \
@@ -59,12 +50,12 @@ jobs:
             --min-split-size=10M \
             --file-allocation=none \
             --retry-wait=5 \
-            --max-tries=5 \
+            --max-tries=8 \
             --connect-timeout=30 \
-            --timeout=60 \
+            --timeout=120 \
             --summary-interval=15 \
             --out="$FILE" \
-            "$MIRROR/$FILE"
+            "$URL/$FILE"
 
           grep "$FILE$" SHA256SUMS | sha256sum -c -
 
@@ -79,8 +70,6 @@ jobs:
           test -s work/iso/casper/minimal.squashfs
           test -s work/iso/casper/minimal.standard.squashfs
           test -s work/iso/casper/minimal.standard.live.squashfs
-
-          echo "All Ubuntu layers found"
 
       - name: Extract Ubuntu layers
         run: |
@@ -129,19 +118,14 @@ jobs:
           sudo rm -f "$ROOT/etc/resolv.conf"
           sudo cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf"
 
-      - name: Install AML OS applications
+      - name: Install lightweight AML OS applications
         run: |
           sudo chroot work/overlay/rootfs /bin/bash -e <<'CHROOT'
           export DEBIAN_FRONTEND=noninteractive
 
           apt-get update
 
-          apt-get install -y \
-            vlc \
-            libreoffice \
-            gimp \
-            thunar \
-            xfce4-terminal \
+          apt-get install -y --no-install-recommends \
             python3 \
             python3-gi \
             gir1.2-gtk-3.0 \
@@ -150,11 +134,45 @@ jobs:
             curl \
             wget \
             nano \
-            fonts-dejavu
+            fonts-dejavu \
+            zram-tools
 
           apt-get clean
           rm -rf /var/lib/apt/lists/*
+          rm -rf /var/cache/apt/archives/*.deb
           CHROOT
+
+      - name: Configure ZRAM
+        run: |
+          ROOT="work/overlay/rootfs"
+
+          sudo mkdir -p "$ROOT/etc/default"
+
+          sudo tee "$ROOT/etc/default/zramswap" <<'EOF'
+          ALGO=lz4
+          PERCENT=50
+          PRIORITY=100
+          EOF
+
+      - name: Optimize boot services
+        run: |
+          ROOT="work/overlay/rootfs"
+
+          sudo mkdir -p "$ROOT/etc/systemd/system"
+
+          for SERVICE in \
+            NetworkManager-wait-online.service \
+            bluetooth.service \
+            cups.service \
+            cups-browsed.service \
+            avahi-daemon.service \
+            ModemManager.service \
+            whoopsie.service \
+            apport.service
+          do
+            sudo ln -sf /dev/null \
+              "$ROOT/etc/systemd/system/$SERVICE"
+          done
 
       - name: Create AML Store
         run: |
@@ -193,10 +211,9 @@ jobs:
                   )
 
                   apps = [
-                      ("VLC", "vlc"),
-                      ("LibreOffice", "libreoffice"),
-                      ("GIMP", "gimp"),
-                      ("Terminal", "xfce4-terminal")
+                      ("File Manager", "thunar"),
+                      ("Terminal", "xfce4-terminal"),
+                      ("Settings", "xfce4-settings-manager")
                   ]
 
                   for name, command in apps:
