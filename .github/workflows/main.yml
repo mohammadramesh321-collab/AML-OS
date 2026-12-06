@@ -1,361 +1,82 @@
 
-name: Build AML OS Ubuntu XFCE Fast
+name: Build AML OS Legacy 16.04
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build AML OS AMD64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            aria2 \
-            xorriso \
-            squashfs-tools \
-            wget \
-            libarchive-tools \
-            rsync
+          sudo apt-get install -y xorriso squashfs-tools wget
 
-          df -h
-
-      - name: Download Xubuntu ISO
+      - name: Download Xubuntu 16.04
         run: |
           mkdir -p work
-          cd work
+          wget -O work/base.iso \
+            https://cdimage.ubuntu.com/xubuntu/releases/16.04/release/xubuntu-16.04.6-desktop-amd64.iso
 
-          FILE="xubuntu-24.04.5-desktop-amd64.iso"
-          URL="https://cdimage.ubuntu.com/xubuntu/releases/24.04.5/release"
-
-          wget -q "$URL/SHA256SUMS" -O SHA256SUMS
-
-          aria2c \
-            --continue=true \
-            --max-connection-per-server=8 \
-            --split=8 \
-            --min-split-size=10M \
-            --file-allocation=none \
-            --retry-wait=5 \
-            --max-tries=8 \
-            --connect-timeout=30 \
-            --timeout=120 \
-            --summary-interval=15 \
-            --out="$FILE" \
-            "$URL/$FILE"
-
-          grep "$FILE$" SHA256SUMS | sha256sum -c -
-
-      - name: Extract ISO
+      - name: Extract original filesystem
         run: |
-          mkdir -p work/iso
+          xorriso -osirrox on \
+            -indev work/base.iso \
+            -extract /casper/filesystem.squashfs work/filesystem.squashfs
 
-          sudo bsdtar -xpf \
-            work/xubuntu-24.04.5-desktop-amd64.iso \
-            -C work/iso
+          sudo unsquashfs -d work/rootfs work/filesystem.squashfs
 
-          test -s work/iso/casper/minimal.squashfs
-          test -s work/iso/casper/minimal.standard.squashfs
-          test -s work/iso/casper/minimal.standard.live.squashfs
-
-      - name: Extract Ubuntu layers
+      - name: Apply AML OS branding
         run: |
-          mkdir -p work/layers
+          sudo sed -i \
+            -e 's/^NAME=.*/NAME="AML OS"/' \
+            -e 's/^PRETTY_NAME=.*/PRETTY_NAME="AML OS Legacy 16.04"/' \
+            work/rootfs/etc/os-release
 
-          sudo unsquashfs \
-            -d work/layers/minimal \
-            work/iso/casper/minimal.squashfs
+          echo "AML OS Legacy 16.04" | sudo tee work/rootfs/etc/aml-release
 
-          sudo unsquashfs \
-            -d work/layers/standard \
-            work/iso/casper/minimal.standard.squashfs
+          echo "Welcome to AML OS Legacy" | \
+            sudo tee work/rootfs/etc/issue
 
-          sudo unsquashfs \
-            -d work/layers/live \
-            work/iso/casper/minimal.standard.live.squashfs
+          sudo mkdir -p work/rootfs/usr/share/aml-os
 
-      - name: Prepare overlay directories
-        run: |
-          mkdir -p \
-            work/overlay/standard \
-            work/overlay/standard-work \
-            work/overlay/rootfs \
-            work/overlay/live-work
-
-      - name: Mount Ubuntu OverlayFS
-        run: |
-          sudo mount -t overlay overlay \
-            -o "lowerdir=$GITHUB_WORKSPACE/work/layers/minimal,upperdir=$GITHUB_WORKSPACE/work/layers/standard,workdir=$GITHUB_WORKSPACE/work/overlay/standard-work" \
-            "$GITHUB_WORKSPACE/work/overlay/standard"
-
-          sudo mount -t overlay overlay \
-            -o "lowerdir=$GITHUB_WORKSPACE/work/overlay/standard,upperdir=$GITHUB_WORKSPACE/work/layers/live,workdir=$GITHUB_WORKSPACE/work/overlay/live-work" \
-            "$GITHUB_WORKSPACE/work/overlay/rootfs"
-
-      - name: Mount system directories
-        run: |
-          ROOT="$GITHUB_WORKSPACE/work/overlay/rootfs"
-
-          sudo mount --bind /dev "$ROOT/dev"
-          sudo mount --bind /dev/pts "$ROOT/dev/pts"
-          sudo mount -t proc proc "$ROOT/proc"
-          sudo mount -t sysfs sys "$ROOT/sys"
-          sudo mount --bind /run "$ROOT/run"
-
-          sudo rm -f "$ROOT/etc/resolv.conf"
-          sudo cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf"
-
-      - name: Install lightweight AML OS applications
-        run: |
-          sudo chroot work/overlay/rootfs /bin/bash -e <<'CHROOT'
-          export DEBIAN_FRONTEND=noninteractive
-
-          apt-get update
-
-          apt-get install -y --no-install-recommends \
-            python3 \
-            python3-gi \
-            gir1.2-gtk-3.0 \
-            network-manager \
-            sudo \
-            curl \
-            wget \
-            nano \
-            fonts-dejavu \
-            zram-tools
-
-          apt-get clean
-          rm -rf /var/lib/apt/lists/*
-          rm -rf /var/cache/apt/archives/*.deb
-          CHROOT
-
-      - name: Configure ZRAM
-        run: |
-          ROOT="work/overlay/rootfs"
-
-          sudo mkdir -p "$ROOT/etc/default"
-
-          sudo tee "$ROOT/etc/default/zramswap" <<'EOF'
-          ALGO=lz4
-          PERCENT=50
-          PRIORITY=100
+          cat <<'EOF' | sudo tee work/rootfs/usr/share/aml-os/README.txt
+          AML OS LEGACY
+          Version: 16.04
+          Architecture: AMD64
+          Desktop: XFCE
+          Base: Xubuntu 16.04
           EOF
 
-      - name: Optimize boot services
+      - name: Rebuild filesystem
         run: |
-          ROOT="work/overlay/rootfs"
+          sudo mksquashfs work/rootfs work/filesystem-new.squashfs \
+            -comp xz -b 1M -noappend
 
-          sudo mkdir -p "$ROOT/etc/systemd/system"
-
-          for SERVICE in \
-            NetworkManager-wait-online.service \
-            bluetooth.service \
-            cups.service \
-            cups-browsed.service \
-            avahi-daemon.service \
-            ModemManager.service \
-            whoopsie.service \
-            apport.service
-          do
-            sudo ln -sf /dev/null \
-              "$ROOT/etc/systemd/system/$SERVICE"
-          done
-
-      - name: Create AML Store
+      - name: Create bootable ISO
         run: |
-          ROOT="work/overlay/rootfs"
+          xorriso \
+            -indev work/base.iso \
+            -outdev AML-OS-LEGACY-16.04-AMD64.iso \
+            -map work/filesystem-new.squashfs /casper/filesystem.squashfs \
+            -boot_image any replay
 
-          sudo mkdir -p "$ROOT/usr/local/bin"
-
-          sudo tee "$ROOT/usr/local/bin/aml-store" <<'PYTHON'
-          #!/usr/bin/python3
-          import gi
-          gi.require_version("Gtk", "3.0")
-          from gi.repository import Gtk
-          import subprocess
-
-          class AMLStore(Gtk.Window):
-              def __init__(self):
-                  super().__init__(title="AML Store")
-                  self.set_default_size(420, 350)
-
-                  box = Gtk.Box(
-                      orientation=Gtk.Orientation.VERTICAL,
-                      spacing=12
-                  )
-                  box.set_border_width(20)
-                  self.add(box)
-
-                  title = Gtk.Label()
-                  title.set_markup(
-                      "<span size='xx-large' weight='bold'>AML Store</span>"
-                  )
-                  box.pack_start(title, False, False, 5)
-
-                  box.pack_start(
-                      Gtk.Label(label="Welcome to AML OS"),
-                      False, False, 5
-                  )
-
-                  apps = [
-                      ("File Manager", "thunar"),
-                      ("Terminal", "xfce4-terminal"),
-                      ("Settings", "xfce4-settings-manager")
-                  ]
-
-                  for name, command in apps:
-                      button = Gtk.Button(label="Open " + name)
-                      button.connect(
-                          "clicked",
-                          self.open_app,
-                          command
-                      )
-                      box.pack_start(button, False, False, 3)
-
-              def open_app(self, button, command):
-                  subprocess.Popen([command])
-
-          window = AMLStore()
-          window.connect("destroy", Gtk.main_quit)
-          window.show_all()
-          Gtk.main()
-          PYTHON
-
-          sudo chmod +x "$ROOT/usr/local/bin/aml-store"
-
-      - name: Create AML Settings
+      - name: Calculate SHA256
         run: |
-          sudo tee \
-            work/overlay/rootfs/usr/local/bin/aml-settings <<'SCRIPT'
-          #!/bin/bash
-          exec xfce4-settings-manager
-          SCRIPT
+          sha256sum AML-OS-LEGACY-16.04-AMD64.iso \
+            > AML-OS-LEGACY-16.04-AMD64.iso.sha256
 
-          sudo chmod +x \
-            work/overlay/rootfs/usr/local/bin/aml-settings
-
-      - name: Create AML desktop shortcuts
-        run: |
-          ROOT="work/overlay/rootfs"
-
-          sudo mkdir -p "$ROOT/usr/share/applications"
-
-          sudo tee "$ROOT/usr/share/applications/aml-store.desktop" <<'EOF'
-          [Desktop Entry]
-          Version=1.0
-          Type=Application
-          Name=AML Store
-          Comment=AML OS Application Center
-          Exec=aml-store
-          Icon=applications-internet
-          Terminal=false
-          Categories=System;
-          EOF
-
-          sudo tee "$ROOT/usr/share/applications/aml-settings.desktop" <<'EOF'
-          [Desktop Entry]
-          Version=1.0
-          Type=Application
-          Name=AML Settings
-          Comment=AML OS Settings
-          Exec=aml-settings
-          Icon=preferences-system
-          Terminal=false
-          Categories=Settings;
-          EOF
-
-          sudo chmod 644 \
-            "$ROOT/usr/share/applications/aml-store.desktop" \
-            "$ROOT/usr/share/applications/aml-settings.desktop"
-
-      - name: Update filesystem metadata
-        run: |
-          sudo chroot work/overlay/rootfs \
-            dpkg-query -W \
-            --showformat='${binary:Package}\n' \
-            | sort -u \
-            | sudo tee work/iso/casper/filesystem.manifest
-
-          sudo du -sx --block-size=1 \
-            work/overlay/rootfs \
-            | cut -f1 \
-            | sudo tee work/iso/casper/filesystem.size
-
-      - name: Unmount system directories
-        if: always()
-        run: |
-          ROOT="$GITHUB_WORKSPACE/work/overlay/rootfs"
-
-          sudo umount -lf "$ROOT/run" || true
-          sudo umount -lf "$ROOT/sys" || true
-          sudo umount -lf "$ROOT/proc" || true
-          sudo umount -lf "$ROOT/dev/pts" || true
-          sudo umount -lf "$ROOT/dev" || true
-
-          sudo umount -lf \
-            "$GITHUB_WORKSPACE/work/overlay/rootfs" || true
-
-          sudo umount -lf \
-            "$GITHUB_WORKSPACE/work/overlay/standard" || true
-
-      - name: Rebuild Ubuntu live layer
-        run: |
-          sudo rm -f \
-            work/iso/casper/minimal.standard.live.squashfs
-
-          sudo mksquashfs \
-            work/layers/live \
-            work/iso/casper/minimal.standard.live.squashfs \
-            -comp xz \
-            -b 1M \
-            -noappend
-
-      - name: Update ISO checksums
-        run: |
-          cd work/iso
-
-          sudo bash -c \
-            'find . -type f ! -name md5sum.txt -print0 | sort -z | xargs -0 md5sum > md5sum.txt'
-
-      - name: Create bootable AML OS ISO
-        run: |
-          sudo xorriso \
-            -indev work/xubuntu-24.04.5-desktop-amd64.iso \
-            -outdev work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso \
-            -update_r work/iso / \
-            -boot_image any replay \
-            -commit
-
-      - name: Verify output
-        run: |
-          test -s \
-            work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso
-
-          xorriso -indev \
-            work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso \
-            -report_el_torito plain
-
-          ls -lh \
-            work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso
-
-      - name: Upload AML OS
+      - name: Upload AML OS ISO
         uses: actions/upload-artifact@v4
         with:
-          name: AML-OS-UBUNTU-24.04-XFCE-AMD64
-          path: work/AML-OS-UBUNTU-24.04-XFCE-AMD64.iso
+          name: AML-OS-LEGACY-16.04-AMD64
+          path: |
+            AML-OS-LEGACY-16.04-AMD64.iso
+            AML-OS-LEGACY-16.04-AMD64.iso.sha256
           compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
